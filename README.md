@@ -1,4 +1,4 @@
-*This project has been created as part of the 42 curriculum by gviola-l.*
+<p align="center"><i>This project has been created as part of the 42 curriculum by gviola-l.</i></p>
 
 ![Codexion](assets/banner.png)
 
@@ -8,18 +8,22 @@
 - [Command-line arguments](#command-line-arguments)
 - [Logging format](#logging-format)
 - [Resources](#resources)
+- [Blocking cases handled](#blocking-cases-handled)
+- [Thread synchronization mechanisms](#thread-synchronization-mechanisms)
 
 ---
 
-## `🔍` Description
+<a name="description"></a>
+## `🔍` | Description
 
-**Codexion** is a concurrency simulation written in C, inspired by the classic **Dining Philosophers problem**. In this scenario, multiple "coder" threads compete for a limited number of USB dongles to perform compilation tasks.
+**Codexion** is a concurrency simulation in C, based on the **Dining Philosophers problem**. Several "coder" threads compete for a limited pool of USB dongles, and a coder must hold a dongle before it can compile.
 
-This implementation illustrates the philosopher theorem in practice: how multiple concurrent actors can safely share limited resources without deadlocks or starvation, while respecting strict timing constraints.
+It shows how competing threads can share a scarce resource without deadlock or starvation, while each still meets its deadline.
 
 ---
 
-## `🚀` Instructions
+<a name="instructions"></a>
+## `🚀` | Instructions
 
 Build with the provided Makefile. The project compiles with -Wall -Wextra -Werror and links pthread.
 
@@ -33,7 +37,8 @@ make
 
 ---
 
-## `⚙️` Command-line arguments
+<a name="command-line-arguments"></a>
+## `⚙️` | Command-line arguments
 
 All arguments are mandatory and must be positive integers except `scheduler` which must be `fifo` or `edf`.
 
@@ -54,11 +59,12 @@ Example:
 
 ---
 
-## `📝` Logging format
+<a name="logging-format"></a>
+## `📝` | Logging format
 
 Every state change is printed on its own line with a timestamp in milliseconds and the coder id. 
 
-e.g:
+Example:
 ```
 0 1 has taken a dongle
 1 1 has taken a dongle
@@ -70,7 +76,8 @@ e.g:
 
 ---
 
-## `📁` Resources
+<a name="resources"></a>
+## `📁` | Resources
 
 - [Dining philosophers problem](https://en.wikipedia.org/wiki/Dining_philosophers_problem)
 - [POSIX threads documentation](https://www.cs.cmu.edu/afs/cs/academic/class/15492-f07/www/pthreads.html)
@@ -82,7 +89,8 @@ e.g:
 
 ---
 
-## `🛡️` Blocking cases handled
+<a name="blocking-cases-handled"></a>
+## `🛡️` | Blocking cases handled
 
 ### Deadlock prevention
 
@@ -95,23 +103,25 @@ A deadlock requires all four **Coffman conditions** to hold simultaneously:
 | 3 | No preemption     | Resources cannot be forcibly taken from a thread                 |
 | 4 | Circular wait     | A cycle of threads exists, each waiting on the next              |
 
-Here we break **circular wait**: dongles are always acquired in a fixed global order (lowest index first, see `src/dongles/dongle_order.c.c`), so no cycle of waits can form.
+Here we break circular wait: dongles are always acquired in a fixed global order (lowest index first, see `src/dongles/dongle_order.c`), so no cycle of waits can form.
 
 ### Other concurrency hazards
 
-- **Starvation prevention** — each request records an `arrival_order` and a `deadline`; the scheduler (FIFO or EDF) services coders deterministically so none is indefinitely bypassed.
-- **Cooldown handling** — after release, each dongle enforces a configurable `dongle_cooldown` via `last_release_ms` before it can be re-acquired.
-- **Burnout detection** — a dedicated monitor thread periodically reads each coder's `last_compile_ms` and triggers a clean shutdown if `time_to_burnout` is exceeded.
-- **Log serialization** — all output is serialized under `log_mutex`, preventing interleaved lines and inconsistent timestamps.
+The scheduler itself prevents starvation: every request carries an `arrival_order` and a `deadline`, and dongles are granted in strict FIFO or EDF order. A coder may wait behind others, but it cannot be passed over forever.
+
+After a release, a dongle stores its `last_release_ms` and cannot be taken again until `dongle_cooldown` milliseconds have passed.
+
+A separate monitor thread watches for burnout. It periodically reads each coder's `last_compile_ms` and starts a clean shutdown when a coder has gone past `time_to_burnout` without starting a new compile.
+
+Logging goes through a single `log_mutex`; lines never interleave and timestamps stay in order.
 
 ---
 
-## `🔧` Thread synchronization mechanisms
+<a name="thread-synchronization-mechanisms"></a>
+## `🔧` | Thread synchronization mechanisms
 
-- **`pthread_mutex_t`** — per-object mutexes protect all shared fields:
-  - `coder->mutex` guards `last_compile_ms` and `compiles_done`; the monitor locks this same mutex when reading, preventing torn reads
-  - `dongle->mutex` guards `available`, `last_release_ms`, and the `wait_queue`
-  - `log_mutex`, `simulation_mutex`, `counter_mutex` protect logging, the `running` flag, and the global request counter respectively
-- **`pthread_cond_t`** — coders enqueue a request then block on `dongle->cond`; on release, `pthread_cond_broadcast` wakes all waiters so the scheduler picks the next owner — no busy-waiting
-- **Wait queue** — each dongle holds a queue of `{coder_id, deadline, arrival_order}` records consulted under `dongle->mutex`, making scheduling decisions race-free
-- **Shutdown coordination** — the monitor sets `running = false` under `simulation_mutex` then calls `wake_all()` (broadcasts every dongle's cond), so blocked coders wake, re-check `is_running()`, and exit cleanly
+The project uses one `pthread_mutex_t` per shared object. `coder->mutex` guards `last_compile_ms` and `compiles_done`; the monitor takes that same lock to read them, so it never sees a half-written update. `dongle->mutex` guards `available`, `last_release_ms`, and the wait queue. Three global mutexes cover the rest: `log_mutex` for logging, `simulation_mutex` for the `running` flag, and `counter_mutex` for the global request counter.
+
+A coder that wants a dongle does not spin: it pushes a `{coder_id, deadline, arrival_order}` record onto the dongle's wait queue and blocks on `dongle->cond`. The queue is only ever read or modified under `dongle->mutex`. When the dongle is released, `pthread_cond_broadcast` wakes every waiter, the scheduler picks the next owner, and the others go back to sleep.
+
+Shutdown goes through the same path. The monitor flips `running` to false under `simulation_mutex`, then calls `wake_all()`, which broadcasts on every dongle's condition variable. Blocked coders wake up, notice that `is_running()` now returns false, and exit instead of waiting for a dongle that will never come.
